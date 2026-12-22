@@ -1,0 +1,30 @@
+<?php
+declare(strict_types=1);
+require __DIR__.'/../app/forecast.php';
+require __DIR__.'/../app/import.php';
+date_default_timezone_set('Europe/Moscow');
+function expect(bool $ok,string $label): void {if(!$ok)throw new RuntimeException('FAIL: '.$label);echo "OK: $label\n";}
+$route=['days_mask'=>1<<2,'lead_days'=>1,'fallback_days'=>7];
+$plan=calendarPlan('2026-12-23',$route,[['date_from'=>'2026-12-28','date_to'=>'2027-01-11']]);
+expect($plan['arrival']==='2026-12-24'&&$plan['next_arrival']==='2027-01-14','Closure extends coverage until the next delivery');
+$route['days_mask']=0;
+expect(calendarPlan('2026-12-23',$route,[['date_from'=>'2026-12-28','date_to'=>'2027-01-11']])['next_order']==='2027-01-12','Fallback skips closures');
+$r=recommendation(81.0,12.0,20.0,30.0,0.0,0.5,null);
+expect($r['qty']===90.0,'Pack rounding');
+expect(recommendation(81,12,20,30,0,.5,60)['qty']===60.0,'Maximum order');
+$series=[];for($i=0;$i<42;$i++)$series[dateShift('2026-11-01',$i)]=['sold'=>$i<35?3.0:0.0,'received'=>0.0];
+$future=['2026-12-13','2026-12-14','2026-12-15'];
+$f=forecastProduct($series,10,$future);
+expect($f['suspicious']&&$f['gap']===7&&$f['training_days']===35,'Unexpected sales stop with positive stock');
+expect(!forecastProduct($series,10,$future,['store_active'=>false])['suspicious'],'Store-wide data gap not classified as false stock');
+$series[dateShift('2026-11-01',41)]['received']=20;
+expect(!forecastProduct($series,10,$future)['suspicious'],'Recent replenishment prevents false alarm');
+$series=[];for($i=0;$i<42;$i++)$series[dateShift('2026-11-01',$i)]=['sold'=>$i%7===0?1.0:0.0,'received'=>0.0];
+expect(!forecastProduct($series,10,$future)['suspicious'],'Normal sparse sales');
+$root=dirname(__DIR__,2);
+foreach([['o_brovar.xlsx','2026-09-01','2026-12-22',332],['o_mysaev.xlsx','2026-08-01','2026-12-21',117]] as [$file,$from,$to,$pairs]){
+    if(!is_file($root.'/'.$file)){echo "SKIP: $file absent\n";continue;}
+    $parsed=parseReport(xlsxRows($root.'/'.$file),$from,$to);
+    expect(count($parsed['pairs'])===$pairs,"Real report $file ($pairs pairs)");
+}
+echo "All executed tests passed.\n";

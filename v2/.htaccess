@@ -1,0 +1,6 @@
+Options -Indexes
+<FilesMatch "^(config.*\.php|composer\..*|.*\.sql|.*\.md)$">
+    Require all denied
+</FilesMatch>
+RewriteEngine On
+RewriteRule ^(app|bin|sql|tests|storage|vendor)(/|$) - [F,L]
