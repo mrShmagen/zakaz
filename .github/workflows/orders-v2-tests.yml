@@ -19,6 +19,8 @@ jobs:
           php -m
       - name: Syntax
         run: find v2 -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: JavaScript syntax
+        run: node --check v2/public/ui.js
       - name: Forecast and source Excel tests
         run: php v2/tests/run.php
       - name: Legacy buffer migration dry run
@@ -49,7 +51,7 @@ jobs:
           HOST=$(python3 -c 'import ipaddress,os; a=ipaddress.ip_address(os.environ["FTP_SERVER"]); print("["+str(a)+"]" if a.version==6 else str(a))')
           # The FTP home is already www/adm.pivland.ru/zakaz. No parent paths.
           # Explicit allowlist; never upload private code, .htaccess, configs, SQL, dumps or credentials.
-          files=(style.css import-ui.js import.php index.php)
+          files=(style.css import-ui.js ui.js import.php index.php)
           for f in "${files[@]}"; do test -f "v2/public/$f"; done
           # Stage each file under a hidden, inert name; only replace the live file after a complete STOR.
           for f in "${files[@]}"; do
