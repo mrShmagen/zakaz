@@ -1,0 +1,22 @@
+name: Orders v2 tests
+on:
+  push:
+    branches: [orders-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: PHP environment
+        run: |
+          php -v
+          php -m
+      - name: Syntax
+        run: find v2 -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: Forecast and source Excel tests
+        run: php v2/tests/run.php
+      - name: Legacy buffer migration dry run
+        run: php v2/bin/migrate-buffers.php u1677858_kod_old.sql
