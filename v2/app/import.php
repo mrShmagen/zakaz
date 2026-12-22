@@ -69,8 +69,8 @@ function xlsxRows(string $filename): Generator {
                     }elseif($type==='inlineStr'){
                         $v='';foreach($cell->xpath('.//*[local-name()="t"]') as $t)$v.=(string)$t;
                     }elseif($type==='e'){
-                        // 1C exports blank numeric cells as t="e" with no value. A real error is still rejected.
-                        if($col==='A'||($v!==null&&$v!==''))throw new RuntimeException('Excel содержит ошибку ячейки '.$ref);
+                        // 1C exports blank cells as t="e" with no value. A real error is still rejected.
+                        if($v!==null&&$v!=='')throw new RuntimeException('Excel содержит ошибку ячейки '.$ref);
                         $v=null;
                     }
                     if(count($cell->xpath('./*[local-name()="f"]')))throw new RuntimeException('Отчет должен содержать значения, не формулы.');
@@ -88,7 +88,7 @@ function parseReport(iterable $rows,?string $from=null,?string $to=null): array 
         $rowNumber++;$a=trim((string)($r[0]??''));
         if($rowNumber<=4){$header[]=$a;continue;}
         if($rowNumber===5){$producer=$a;continue;} // report producer / supplier group
-        if($a===''||$a==='Итого'){if($a==='Итого')break;continue;}
+        if($a===''||$a==='Итого'){if($a==='Итого')break;if(numberCell($r[2]??null)!=0||numberCell($r[3]??null)!=0)throw new RuntimeException("Движение без подписи, строка $rowNumber");continue;}
         if(preg_match('/^([^,\s]+-\d+),\s*(.*),\s*(Без НДС|\d+(?:[.,]\d+)?%)$/ui',$a,$m)){
             $product=$m[1];$shop=null;
             $items[$product]=['name'=>trim($m[2]),'category'=>$category];continue;
