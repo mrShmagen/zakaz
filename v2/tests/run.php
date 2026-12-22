@@ -62,3 +62,23 @@ foreach([[3=>[8=>'10']],[1=>[7=>'5']],[1=>[8=>'7']],[1=>[99=>'5']]] as $invalid)
     try{previewManualLines([1,2],$existing,$invalid,$manualLookup);}catch(RuntimeException $e){$rejected=true;}
     expect($rejected,'Invalid manual addition rejected');
 }
+
+$salesRows=[
+    ['Номенклатура / Производитель'],['Код, Номенклатура, Ставка НДС'],['Магазин'],['Регистратор'],
+    ['Партнер'],['00-000001, Тестовый товар, Без НДС'],['Богдановка','5,000'],
+    ['Реализация товаров 00ПЦ-000001 от 20.01.2026 21:54:53','1,000','1,000'],
+    ['Отчет о розничных продажах 00ПБ-000020 от 20.01.2026 23:17:31','','1,000'],
+    ['Реализация товаров 00ПЦ-000002 от 21.01.2026 12:00:00','','','1,000'],
+    ['Поступление товаров 00ПБ-000027 от 22.01.2026 15:58:15','10,000','','10,000'],
+    ['Итого']
+];
+$sales=parseReport($salesRows,'2026-01-20','2026-01-22');
+$pair=$sales['pairs']['00-000001|00ПБ'];
+expect($pair['daily']['2026-01-20']['sold']===2.0&&$pair['daily']['2026-01-20']['other_out']===0.0,'Goods sale and retail report both count as daily sales');
+expect($pair['daily']['2026-01-21']['sold']===-1.0&&$pair['daily']['2026-01-21']['received']===0.0,'Goods sale reversal offsets sales');
+expect($pair['daily']['2026-01-22']['received']===10.0&&$pair['stock']===5.0,'Receipt and final stock unchanged');
+expect($sales['movements']===4&&$sales['first_day']==='2026-01-20'&&$sales['last_movement']==='2026-01-22 15:58:15','Goods sale participates in report dates and movement count');
+$salesRows[7][0]='Неизвестный документ 00ПЦ-000001 от 20.01.2026 21:54:53';
+$rejected=false;
+try{parseReport($salesRows);}catch(RuntimeException $e){$rejected=str_contains($e->getMessage(),'Неизвестный вид движения');}
+expect($rejected,'Unknown movements still rejected');

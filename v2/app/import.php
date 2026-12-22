@@ -109,9 +109,9 @@ function parseReport(iterable $rows,?string $from=null,?string $to=null): array 
             $key=$product.'|'.$shop;
             $d=&$pairs[$key]['daily'][$date];
             if(!is_array($d))$d=['sold'=>0.0,'received'=>0.0,'written_off'=>0.0,'other_out'=>0.0];
-            if(preg_match('/^(Отчет о розничных продажах|Отчёт о розничных продажах|Чек)(\s|$)/u',$a)){
-                // 1C reports include current-day checks as well as closed retail reports. In this layout check rows
-                // represent distinct registrators. A return recorded by negative out or positive in offsets sales.
+            if(preg_match('/^(Отчет о розничных продажах|Отчёт о розничных продажах|Чек|Реализация товаров)(\s|$)/u',$a)){
+                // Retail reports, individual checks and goods sales are distinct sales registrators.
+                // A return recorded by negative out or positive in offsets sales.
                 $d['sold'] += $out-$in;
             }elseif(preg_match('/^(Списание|Перемещение|Поступление|Оприходование|Возврат|Инвентаризация|Корректировка)/u',$a)){
                 if(str_starts_with($a,'Списание'))$d['written_off']+=$out-$in;
