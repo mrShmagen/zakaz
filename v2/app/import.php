@@ -78,12 +78,12 @@ function xlsxRows(string $filename): Generator {
     }finally{$zip->close();}
 }
 /** Strict parser for the actual four-column 1C inventory movement report. */
-function parseReport(iterable $rows,string $from,string $to): array {
-    $items=[];$pairs=[];$rowNumber=0;$product=null;$shop=null;$category='';$movementCount=0;$header=[];
+function parseReport(iterable $rows,?string $from=null,?string $to=null): array {
+    $items=[];$pairs=[];$rowNumber=0;$product=null;$shop=null;$category='';$movementCount=0;$header=[];$producer='';$first=null;$last=null;
     foreach($rows as $r){
         $rowNumber++;$a=trim((string)($r[0]??''));
         if($rowNumber<=4){$header[]=$a;continue;}
-        if($rowNumber===5)continue; // report producer / supplier group
+        if($rowNumber===5){$producer=$a;continue;} // report producer / supplier group
         if($a===''||$a==='Итого'){if($a==='Итого')break;continue;}
         if(preg_match('/^([^,\s]+-\d+),\s*(.*),\s*(Без НДС|\d+(?:[.,]\d+)?%)$/ui',$a,$m)){
             $product=$m[1];$shop=null;
@@ -97,7 +97,10 @@ function parseReport(iterable $rows,string $from,string $to): array {
             $dt=DateTimeImmutable::createFromFormat('!d.m.Y',$m[1]);
             if(!$dt||$dt->format('d.m.Y')!==$m[1])throw new RuntimeException("Неверная дата, строка $rowNumber");
             $date=$dt->format('Y-m-d');
-            if($date<$from||$date>$to)throw new RuntimeException("Дата движения вне заявленного периода, строка $rowNumber");
+            if(($from!==null&&$date<$from)||($to!==null&&$date>$to))throw new RuntimeException("Дата движения вне заявленного периода, строка $rowNumber");
+            $clock=preg_match('/\sот\s+\d{2}\.\d{2}\.\d{4}\s+((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\s|$)/u',$a,$tm)?$tm[1]:'00:00:00';
+            $stamp=$date.' '.$clock;
+            $first=$first===null?$date:min($first,$date);$last=$last===null?$stamp:max($last,$stamp);
             $out=numberCell($r[2]??null);$in=numberCell($r[3]??null);
             $key=$product.'|'.$shop;
             $d=&$pairs[$key]['daily'][$date];
@@ -123,16 +126,18 @@ function parseReport(iterable $rows,string $from,string $to): array {
     if(count($header)!==4 || !str_contains($header[0],'Номенклатура') || !str_contains($header[1],'Код') || $header[2]!=='Магазин' || $header[3]!=='Регистратор')
         throw new RuntimeException('Ожидается отчет 1С: Производитель / Код, Номенклатура, Ставка НДС / Магазин / Регистратор.');
     if(!$pairs)throw new RuntimeException('Не найдено ни одного остатка по магазинам.');
-    return ['items'=>$items,'pairs'=>$pairs,'rows'=>$rowNumber,'movements'=>$movementCount];
+    return ['items'=>$items,'pairs'=>$pairs,'rows'=>$rowNumber,'movements'=>$movementCount,'producer'=>$producer,'first_day'=>$first,'last_movement'=>$last];
 }
-function importReport(PDO $db,int $supplierId,string $path,string $name,string $from,string $to,string $asOf): array {
+function importReport(PDO $db,int $supplierId,string $path,string $name,string $from,string $to,string $asOf,?array $parsed=null,?string $expectedHash=null): array {
     isoDate($from);isoDate($to);
     $d=DateTimeImmutable::createFromFormat('!Y-m-d H:i:s',$asOf);
     if(!$d||$d->format('Y-m-d H:i:s')!==$asOf||$from>$to||$to!==substr($asOf,0,10)||$asOf>now()||daysBetween($from,$to)>1100)
         throw new InvalidArgumentException('Период/время отчета некорректны. Конец периода должен совпадать с датой остатков.');
     if(!is_file($path)||filesize($path)>25*1024*1024)throw new InvalidArgumentException('XLSX не найден или превышает 25 МБ.');
     $hash=hash_file('sha256',$path);
-    $parsed=parseReport(xlsxRows($path),$from,$to);
+    if($expectedHash!==null&&!hash_equals($expectedHash,$hash))throw new RuntimeException('Файл изменился во время чтения.');
+    $parsed??=parseReport(xlsxRows($path),$from,$to);
+    if(($parsed['first_day']!==null&&$parsed['first_day']<$from)||($parsed['last_movement']!==null&&$parsed['last_movement']>$asOf))throw new RuntimeException('Движения выходят за пределы периода отчета.');
     return lock($db,'supplier:'.$supplierId,function()use($db,$supplierId,$parsed,$hash,$name,$from,$to,$asOf){
         return tx($db,function()use($db,$supplierId,$parsed,$hash,$name,$from,$to,$asOf){
             if(!one($db,'SELECT id FROM pv_suppliers WHERE id=? AND enabled=1',[$supplierId]))throw new RuntimeException('Поставщик отключен или не найден.');

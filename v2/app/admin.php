@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/orders.php';
-require_once __DIR__.'/import.php';
+require_once __DIR__.'/auto-import.php';
 require_once __DIR__.'/weather.php';
 function sessionStart(): void {
     session_name('pivland_orders_v2');
@@ -34,11 +34,8 @@ function handlePost(PDO $db): string {
     csrf();$action=(string)($_POST['action']??'');
     switch($action){
         case 'import':
-            $f=upload('xlsx');$s=postInt('supplier');
-            $asOf=str_replace('T',' ',(string)$_POST['as_of']);
-            if(strlen($asOf)===16)$asOf.=':00';
-            $r=importReport($db,$s,$f['tmp_name'],$f['name'],(string)$_POST['from'],(string)$_POST['to'],$asOf);
-            flash($r['duplicate']?'Этот отчет уже загружен.':'Импорт №'.$r['id'].': '.$r['pairs'].' остатков.');return '?page=imports';
+            $_SESSION['import_results']=importUploadedFiles($db);
+            flash('Обработка файлов завершена.');return '?page=imports';
         case 'generate':
             $id=createOrder($db,postInt('supplier'),(array)($_POST['shops']??[]),date('Y-m-d'),'manual');
             flash('Заявка рассчитана.');return '?page=order&id='.$id;

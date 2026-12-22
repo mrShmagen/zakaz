@@ -21,10 +21,26 @@ $series[dateShift('2026-11-01',41)]['received']=20;
 expect(!forecastProduct($series,10,$future)['suspicious'],'Recent replenishment prevents false alarm');
 $series=[];for($i=0;$i<42;$i++)$series[dateShift('2026-11-01',$i)]=['sold'=>$i%7===0?1.0:0.0,'received'=>0.0];
 expect(!forecastProduct($series,10,$future)['suspicious'],'Normal sparse sales');
-$root=dirname(__DIR__,2);
+$root=is_dir(dirname(__DIR__).'/test-fixtures')?dirname(__DIR__).'/test-fixtures':dirname(__DIR__,2);
 foreach([['o_brovar.xlsx','2026-09-01','2026-12-22',332],['o_mysaev.xlsx','2026-08-01','2026-12-21',117]] as [$file,$from,$to,$pairs]){
     if(!is_file($root.'/'.$file)){echo "SKIP: $file absent\n";continue;}
     $parsed=parseReport(xlsxRows($root.'/'.$file),$from,$to);
     expect(count($parsed['pairs'])===$pairs,"Real report $file ($pairs pairs)");
 }
 echo "All executed tests passed.\n";
+require_once __DIR__.'/../app/auto-import.php';
+expect(supplierSlug('o_dakort_pivo.xlsx')==='dakort_pivo','Supplier with underscore');
+expect(supplierSlug('o_mysaev (1).xlsx')==='mysaev','Browser duplicate name');
+expect(supplierSlug('o_brovar__2026-09-01__2026-12-22__235959.xlsx')==='brovar','Filename with exact period');
+$vendors=[['id'=>1,'slug'=>'brovar','name'=>'Крымский Барс / Бровар'],['id'=>2,'slug'=>'hadyz','name'=>'Хадыженское'],['id'=>3,'slug'=>'mysaev','name'=>'Мусаев']];
+expect(resolveReportSupplier('o_brovar.xlsx','Крымский Барс, ООО',$vendors)['id']===1,'Split vendor selected by filename');
+expect(resolveReportSupplier('report.xlsx','Мусаев Алим Энверович',$vendors)['id']===3,'Supplier from Excel');
+try{resolveReportSupplier('o_mysaev.xlsx','Крымский Барс, ООО',$vendors);throw new LogicException('Expected mismatch');}catch(RuntimeException $e){echo "OK: supplier mismatch rejected\n";}
+foreach([['o_brovar.xlsx','2026-09-01','2026-12-22'],['o_mysaev.xlsx','2026-08-01','2026-12-21']] as [$file,$from,$to]){
+    $path=is_file($root.'/'.$file)?$root.'/'.$file:sys_get_temp_dir().'/'.$file;
+    if(!is_file($path))continue;
+    $parsed=parseReport(xlsxRows($path));$p=reportPeriod($file,$parsed);
+    expect($p['from']===$from&&$p['to']===$to&&!$p['explicit'],'Detected period '.$file);
+    $p=reportPeriod(str_replace('.xlsx','__'.$from.'__'.$to.'__235959.xlsx',$file),$parsed);
+    expect($p['as_of']===$to.' 23:59:59'&&$p['explicit'],'Exact filename period '.$file);
+}

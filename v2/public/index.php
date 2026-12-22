@@ -1,6 +1,6 @@
 <?php
 declare(strict_types=1);
-require __DIR__.'/../app/admin.php';
+require is_file(__DIR__.'/../app/admin.php')?__DIR__.'/../app/admin.php':__DIR__.'/../../../private/zakaz/app/admin.php';
 header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: same-origin');
@@ -28,6 +28,12 @@ $page=(string)($_GET['page']??'home');
 if($_SERVER['REQUEST_METHOD']==='POST'){
     try{
         if(($_POST['action']??'')==='logout'){csrf();$_SESSION=[];session_destroy();redirect();}
+        if(($_POST['action']??'')==='import_ajax'){
+            csrf();header('Content-Type: application/json; charset=utf-8');
+            try{echo json_encode(importUploadedFiles($db),JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);}
+            catch(Throwable $ex){http_response_code(400);echo json_encode([['file'=>'','ok'=>false,'error'=>'Не удалось получить файлы.']],JSON_UNESCAPED_UNICODE);}
+            exit;
+        }
         redirect(handlePost($db));
     }catch(Throwable $ex){error_log('Orders admin: '.$ex->getMessage());$error=$ex instanceof PDOException?'Ошибка базы данных. Проверьте журнал хостинга.':$ex->getMessage();}
 }
@@ -56,7 +62,7 @@ function ordersTable(array $rows): void{
 }
 function getOrders(PDO $db,int $limit=40): array{return all($db,'SELECT o.*,s.name,
     (SELECT GROUP_CONCAT(sh.name ORDER BY sh.id SEPARATOR ", ") FROM pv_order_shops os JOIN pv_shops sh ON sh.id=os.shop_id WHERE os.order_id=o.id) shops,
-    (SELECT COUNT(*) FROM pv_order_lines l WHERE l.order_id=o.id AND qty>0) lines
+    (SELECT COUNT(*) FROM pv_order_lines l WHERE l.order_id=o.id AND qty>0) `lines`
     FROM pv_orders o JOIN pv_suppliers s ON s.id=o.supplier_id ORDER BY o.id DESC LIMIT '.max(1,min(250,$limit)));}
 if($page==='order'&&isset($_GET['export'])){
     $id=(int)($_GET['id']??0);$o=orderInfo($db,$id);
@@ -144,8 +150,9 @@ foreach(array_slice($rows,0,50) as $p):?><details class="product-row"><summary><
 <div class="actions"><label class="check"><input type="checkbox" name="enabled"<?=check((bool)$p['policy_enabled'])?>>Закупать в магазин</label><label class="check"><input name="supplier_enabled" type="checkbox"<?=check((bool)$p['supplier_enabled'])?>>Закупать у поставщика</label><button class="primary">Сохранить</button></div></form></details><?php endforeach?>
 <div class="actions"><?php if($offset>0):?><a class="btn" href="?page=products&supplier=<?=$sid?>&shop=<?=$shopId?>&q=<?=e(rawurlencode($search))?>&offset=<?=max(0,$offset-50)?>">Предыдущие</a><?php endif;if(count($rows)>50):?><a class="btn" href="?page=products&supplier=<?=$sid?>&shop=<?=$shopId?>&q=<?=e(rawurlencode($search))?>&offset=<?=$offset+50?>">Следующие 50</a><?php endif?></div></div>
 <?php elseif($page==='imports'):?>
-<div class="card"><h2>Импорт отчета 1С</h2><form method="post" enctype="multipart/form-data" class="form-grid"><?=token()?><input type="hidden" name="action" value="import"><div class="field"><label>Поставщик</label><select name="supplier"><?php selectOptions($suppliers,'id','name',$sid)?></select></div><div class="field"><label>Начало отчета</label><input name="from" type="date" value="<?=dateShift(date('Y-m-d'),-90)?>" required></div><div class="field"><label>Конец отчета</label><input type="date" name="to" value="<?=date('Y-m-d')?>" required></div><div class="field"><label>Время формирования отчета</label><input type="datetime-local" name="as_of" value="<?=date('Y-m-d\TH:i')?>" required></div><div class="field"><label>Файл .xlsx</label><input type="file" name="xlsx" accept=".xlsx" required></div><button class="primary">Загрузить отчет</button></form><p class="hint">Указывайте фактический период отчета 1С и время формирования, а не время загрузки. Допустим только согласованный четырехколоночный отчет.</p></div>
-<div class="card"><h2>Свежесть данных по поставщикам</h2><div class="table-wrap"><table><thead><tr><th>Поставщик</th><th>Последние остатки на</th><th>Период выгрузки</th><th>Остатков</th><th></th></tr></thead><tbody>
+<div class="card"><h2>Импорт отчета 1С</h2><form id="xlsx-upload" method="post" enctype="multipart/form-data" class="field"><?=token()?><input type="hidden" name="action" value="import"><label for="xlsx-files">Excel-файлы поставщиков</label><input id="xlsx-files" type="file" name="xlsx[]" accept=".xlsx" multiple required><button class="primary">Загрузить файлы</button></form><p class="hint">Поставщик и даты определяются автоматически. Для прежних XLSX период и дата свежести оцениваются по датам движений, а не по моменту загрузки. Для точных дат 1С может передавать их в имени файла.</p><div id="xlsx-results" aria-live="polite"></div><script src="import-ui.js" defer></script></div>
+<?php if(!empty($_SESSION['import_results'])): ?><div class="card"><h2>Результаты загрузки</h2><?php foreach($_SESSION['import_results'] as $r):?><p><?=e($r['file'])?> - <?=e($r['ok']?($r['duplicate']?'Уже загружен':$r['supplier'].': '.$r['from'].' - '.$r['to']):$r['error'])?></p><?php endforeach;unset($_SESSION['import_results']);?></div><?php endif?>
+<div class="card"><h2>Свежесть данных по поставщикам</h2><div class="table-wrap"><table><thead><tr><th>Поставщик</th><th>Дата данных (отчет / движения)</th><th>Период выгрузки</th><th>Остатков</th><th></th></tr></thead><tbody>
 <?php foreach($suppliers as $s):$i=one($db,'SELECT * FROM pv_imports WHERE supplier_id=? ORDER BY as_of DESC,id DESC LIMIT 1',[$s['id']]);$fresh=$i&&time()-strtotime($i['as_of'])<=(int)setting($db,'fresh_hours','30')*3600;?><tr><td><?=e($s['name'])?></td><td><?=e($i['as_of']??'Нет данных')?></td><td><?=e($i?($i['date_from'].' - '.$i['date_to']):'-')?></td><td><?=e($i['pair_count']??0)?></td><td><span class="chip <?=$fresh?'green':'amber'?>"><?=$fresh?'Актуально':'Нужна выгрузка'?></span></td></tr><?php endforeach?></tbody></table></div></div>
 <div class="card"><h2>История импорта</h2><div class="table-wrap"><table><thead><tr><th>Время</th><th>Поставщик</th><th>Файл</th><th>Строк</th><th>Остатков</th></tr></thead><tbody><?php foreach(all($db,'SELECT i.*,s.name FROM pv_imports i JOIN pv_suppliers s ON s.id=i.supplier_id ORDER BY id DESC LIMIT 100') as $i):?><tr><td><?=e($i['created_at'])?></td><td><?=e($i['name'])?></td><td><?=e($i['filename'])?></td><td><?=e($i['row_count'])?></td><td><?=e($i['pair_count'])?></td></tr><?php endforeach?></tbody></table></div></div>
 <?php elseif($page==='calendar'):?>
