@@ -82,3 +82,29 @@ $salesRows[7][0]='Неизвестный документ 00ПЦ-000001 от 20.
 $rejected=false;
 try{parseReport($salesRows);}catch(RuntimeException $e){$rejected=str_contains($e->getMessage(),'Неизвестный вид движения');}
 expect($rejected,'Unknown movements still rejected');
+
+$missingRows=[
+    ['Номенклатура / Производитель'],['Код, Номенклатура, Ставка НДС'],['Магазин'],['Регистратор'],
+    ['Партнер'],['00-000001, Тестовый товар, Без НДС'],['Богдановка','29,000'],
+    ['Отчет о розничных продажах 00ПБ-000024 от 24.01.2026 23:11:40','32,000','5,000'],
+    ['<Объект не найден> (439:bc1f08bfb81ccb5211f0f9eeae5f02d9)','30,000','2,000'],
+    ['Отчет о розничных продажах 00ПБ-000025 от 25.01.2026 23:16:34','29,000','1,000'],
+    ['<Объект не найден> (439:a)','28,000','1,000'],
+    ['Киевская','8,000'],
+    ['<Объект не найден> (439:b)','8,000','4,000'],
+    ['Отчет о розничных продажах 00П2-000026 от 26.01.2026 23:10:54','6,000','2,000'],
+    ['00-000002, Другой товар, Без НДС'],['Богдановка','5,000'],
+    ['<Объект не найден> (439:c)','5,000','3,000'],
+    ['Итого']
+];
+$missing=parseReport($missingRows);
+$bog=$missing['pairs']['00-000001|00ПБ'];$kiev=$missing['pairs']['00-000001|00П2'];$other=$missing['pairs']['00-000002|00ПБ'];
+expect($bog['daily']['2026-01-24']['sold']===5.0&&$bog['daily']['2026-01-25']['sold']===4.0,'Missing registrars use next or previous movement of the same pair');
+expect($kiev['daily']['2026-01-26']['sold']===6.0&&$kiev['stock']===8.0,'Missing registrars before first movement stay in own shop');
+expect($other['daily']['2026-01-24']['sold']===3.0,'Pair with no dates uses report start');
+expect($missing['undated_count']===4&&$missing['movements']===7&&$missing['first_day']==='2026-01-24'&&$missing['last_movement']==='2026-01-26 23:10:54','Estimated sales do not alter freshness timestamps');
+$onlyMissing=array_merge(array_slice($missingRows,0,7),[['<Объект не найден> (439:d)','','2,000'],['Итого']]);
+$onlyParsed=parseReport($onlyMissing,'2026-01-01','2026-01-31');
+expect($onlyParsed['pairs']['00-000001|00ПБ']['daily']['2026-01-01']['sold']===2.0&&$onlyParsed['last_movement']===null,'Explicit period supports report with only missing registrars');
+$deferred=parseReport($onlyMissing);
+expect($deferred['undated_sales']['00-000001|00ПБ']===2.0&&$deferred['first_day']===null,'Undated-only auto import defers to explicit report period');

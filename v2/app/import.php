@@ -84,6 +84,7 @@ function xlsxRows(string $filename): Generator {
 /** Strict parser for the actual four-column 1C inventory movement report. */
 function parseReport(iterable $rows,?string $from=null,?string $to=null): array {
     $items=[];$pairs=[];$rowNumber=0;$product=null;$shop=null;$category='';$movementCount=0;$header=[];$producer='';$first=null;$last=null;
+    $pendingSales=[];$lastPairDate=[];$undatedCount=0;
     foreach($rows as $r){
         $rowNumber++;$a=trim((string)($r[0]??''));
         if($rowNumber<=4){$header[]=$a;continue;}
@@ -95,6 +96,15 @@ function parseReport(iterable $rows,?string $from=null,?string $to=null): array 
         }
         if(preg_match('/^([^,\s]+-\d+),\s*(.*),\s*$/u',$a,$m)){
             $category=trim($m[2]);$product=null;$shop=null;continue;
+        }
+        // 1C may retain inventory movements after their registrar was deleted.
+        // The user treats these as sales. Keep the amount in its current product/shop,
+        // waiting for the next dated movement of that pair rather than guessing a timestamp.
+        if(preg_match('/^<Объект не найден>(?:\s|\(|$)/u',$a)){
+            if(!$product||!$shop)throw new RuntimeException("Движение без товара или магазина, строка $rowNumber");
+            $key=$product.'|'.$shop;
+            $pendingSales[$key]=($pendingSales[$key]??0.0)+numberCell($r[2]??null)-numberCell($r[3]??null);
+            $undatedCount++;$movementCount++;continue;
         }
         if(preg_match('/\sот\s+(\d{2}\.\d{2}\.\d{4})(?:\s|$)/u',$a,$m)){
             if(!$product||!$shop)throw new RuntimeException("Движение без товара или магазина, строка $rowNumber");
@@ -109,6 +119,8 @@ function parseReport(iterable $rows,?string $from=null,?string $to=null): array 
             $key=$product.'|'.$shop;
             $d=&$pairs[$key]['daily'][$date];
             if(!is_array($d))$d=['sold'=>0.0,'received'=>0.0,'written_off'=>0.0,'other_out'=>0.0];
+            if(array_key_exists($key,$pendingSales)){$d['sold']+=$pendingSales[$key];unset($pendingSales[$key]);}
+            $lastPairDate[$key]=$date;
             if(preg_match('/^(Отчет о розничных продажах|Отчёт о розничных продажах|Чек|Реализация товаров)(\s|$)/u',$a)){
                 // Retail reports, individual checks and goods sales are distinct sales registrators.
                 // A return recorded by negative out or positive in offsets sales.
@@ -130,7 +142,19 @@ function parseReport(iterable $rows,?string $from=null,?string $to=null): array 
     if(count($header)!==4 || !str_contains($header[0],'Номенклатура') || !str_contains($header[1],'Код') || $header[2]!=='Магазин' || $header[3]!=='Регистратор')
         throw new RuntimeException('Ожидается отчет 1С: Производитель / Код, Номенклатура, Ставка НДС / Магазин / Регистратор.');
     if(!$pairs)throw new RuntimeException('Не найдено ни одного остатка по магазинам.');
-    return ['items'=>$items,'pairs'=>$pairs,'rows'=>$rowNumber,'movements'=>$movementCount,'producer'=>$producer,'first_day'=>$first,'last_movement'=>$last];
+    // Trailing undated sales use the previous dated movement of their own pair.
+    // If the pair has no dated movements, use the beginning of the report (not today).
+    foreach($pendingSales as $key=>$amount){
+        $date=$lastPairDate[$key]??$from??$first;
+        if($date===null)continue; // An explicit report period may still be supplied later.
+        addUndatedReportSale($pairs[$key],$date,$amount);
+        unset($pendingSales[$key]);
+    }
+    return ['items'=>$items,'pairs'=>$pairs,'rows'=>$rowNumber,'movements'=>$movementCount,'producer'=>$producer,'first_day'=>$first,'last_movement'=>$last,'undated_count'=>$undatedCount,'undated_sales'=>$pendingSales];
+}
+function addUndatedReportSale(array &$pair,string $date,float $amount): void {
+    $pair['daily'][$date]??=['sold'=>0.0,'received'=>0.0,'written_off'=>0.0,'other_out'=>0.0];
+    $pair['daily'][$date]['sold']+=$amount;
 }
 function importReport(PDO $db,int $supplierId,string $path,string $name,string $from,string $to,string $asOf,?array $parsed=null,?string $expectedHash=null): array {
     isoDate($from);isoDate($to);
@@ -141,6 +165,8 @@ function importReport(PDO $db,int $supplierId,string $path,string $name,string $
     $hash=hash_file('sha256',$path);
     if($expectedHash!==null&&!hash_equals($expectedHash,$hash))throw new RuntimeException('Файл изменился во время чтения.');
     $parsed??=parseReport(xlsxRows($path),$from,$to);
+    // When all registrars lack dates, an explicit report period supplies the fallback.
+    foreach($parsed['undated_sales']??[] as $key=>$amount)addUndatedReportSale($parsed['pairs'][$key],$from,$amount);
     if(($parsed['first_day']!==null&&$parsed['first_day']<$from)||($parsed['last_movement']!==null&&$parsed['last_movement']>$asOf))throw new RuntimeException('Движения выходят за пределы периода отчета.');
     return lock($db,'supplier:'.$supplierId,function()use($db,$supplierId,$parsed,$hash,$name,$from,$to,$asOf){
         return tx($db,function()use($db,$supplierId,$parsed,$hash,$name,$from,$to,$asOf){
@@ -177,6 +203,7 @@ function importReport(PDO $db,int $supplierId,string $path,string $name,string $
                 foreach($pair['daily'] as $day=>$v)$daily->execute([$supplierId,$p,$s,$day,round($v['sold'],3),round($v['received'],3),round($v['written_off'],3),round($v['other_out'],3)]);
             }
             logEvent($db,'import',"Поставщик $supplierId, импорт $id, ".count($parsed['pairs']).' остатков.');
+            if(!empty($parsed['undated_count']))logEvent($db,'import',"Импорт $id: продаж без даты с пометкой «Объект не найден»: ".$parsed['undated_count'].'. Даты оценены по движениям или началу периода.');
             return ['id'=>$id,'duplicate'=>false,'pairs'=>count($parsed['pairs']),'movements'=>$parsed['movements']];
         });
     });
