@@ -68,7 +68,11 @@ function xlsxRows(string $filename): Generator {
                         $v=$strings[(int)$v];
                     }elseif($type==='inlineStr'){
                         $v='';foreach($cell->xpath('.//*[local-name()="t"]') as $t)$v.=(string)$t;
-                    }elseif($type==='e')throw new RuntimeException('Excel содержит ошибку ячейки '.$ref);
+                    }elseif($type==='e'){
+                        // 1C exports blank numeric cells as t="e" with no value. A real error is still rejected.
+                        if($col==='A'||($v!==null&&$v!==''))throw new RuntimeException('Excel содержит ошибку ячейки '.$ref);
+                        $v=null;
+                    }
                     if(count($cell->xpath('./*[local-name()="f"]')))throw new RuntimeException('Отчет должен содержать значения, не формулы.');
                     $out[ord($col)-65]=$v;
                 }
