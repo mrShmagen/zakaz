@@ -52,3 +52,13 @@ expect($edited[0]['qty']===18.0&&$edited[0]['suggested']===12.0,'Preview edits p
 expect(previewQuantities([],[])===[],'Explicit empty preview save');
 try{previewQuantities($previewLines,[0=>'7']);throw new LogicException('Expected pack rejection');}catch(RuntimeException $e){echo "OK: invalid preview pack rejected\n";}
 try{previewQuantities($previewLines,[1=>'12']);throw new LogicException('Expected missing line rejection');}catch(RuntimeException $e){echo "OK: unknown preview line rejected\n";}
+
+$manualLookup=fn(int $shop,int $product)=>$product===99?null:['name'=>'Test manual','unit'=>'шт','pack'=>5,'order_unit'=>'base','order_name'=>'','stock'=>2];
+$existing=[['shop_id'=>1,'product_id'=>7,'qty'=>0]];
+$manual=previewManualLines([1,2],$existing,[1=>[8=>'10',9=>'0'],2=>[7=>'5']],$manualLookup);
+expect(count($manual)===2&&$manual[0]['qty']===10.0&&$manual[0]['stock']===2.0&&$manual[0]['suggested']===0.0,'Manual additions retain quantity, stock and zero forecast; excluded additions omitted');
+foreach([[3=>[8=>'10']],[1=>[7=>'5']],[1=>[8=>'7']],[1=>[99=>'5']]] as $invalid){
+    $rejected=false;
+    try{previewManualLines([1,2],$existing,$invalid,$manualLookup);}catch(RuntimeException $e){$rejected=true;}
+    expect($rejected,'Invalid manual addition rejected');
+}

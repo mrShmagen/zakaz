@@ -10,11 +10,11 @@ function routes(PDO $db,int $supplierId): array {
       COALESCE(r.mode,"manual") mode,COALESCE(r.enabled,1) enabled
       FROM pv_shops sh LEFT JOIN pv_routes r ON r.shop_id=sh.id AND r.supplier_id=? WHERE sh.enabled=1 ORDER BY sh.id',[$supplierId]);
 }
-function createOrder(PDO $db,int $sid,array $shopIds,string $day,string $mode,?int $replaceId=null,bool $previewOnly=false,?string $previewHash=null,?array $quantities=null): int|array {
+function createOrder(PDO $db,int $sid,array $shopIds,string $day,string $mode,?int $replaceId=null,bool $previewOnly=false,?string $previewHash=null,?array $quantities=null,array $manual=[]): int|array {
     isoDate($day);if($day!==date('Y-m-d'))throw new InvalidArgumentException('Заказ формируется на текущую дату.');
     if(!in_array($mode,['manual','review','auto'],true)||!$shopIds)throw new InvalidArgumentException('Выберите магазин.');
     $shopIds=array_values(array_unique(array_map('intval',$shopIds)));sort($shopIds);
-    return lock($db,'supplier:'.$sid,function()use($db,$sid,$shopIds,$day,$mode,$replaceId,$previewOnly,$previewHash,$quantities){
+    return lock($db,'supplier:'.$sid,function()use($db,$sid,$shopIds,$day,$mode,$replaceId,$previewOnly,$previewHash,$quantities,$manual){
         $sup=one($db,'SELECT * FROM pv_suppliers WHERE id=? AND enabled=1',[$sid]);
         if(!$sup)throw new RuntimeException('Поставщик отключен.');
         if($sup['order_type']==='shop'&&count($shopIds)!==1)throw new InvalidArgumentException('Для этого поставщика заявка оформляется на один магазин.');
@@ -42,6 +42,9 @@ function createOrder(PDO $db,int $sid,array $shopIds,string $day,string $mode,?i
         if($previewHash!==null){
             if($mode!=='manual'||!hash_equals($fingerprint,$previewHash))throw new RuntimeException('Данные или настройки изменились. Рассчитайте заявку заново.');
             $lines=previewQuantities($lines,$quantities??[]);
+            $lines=array_merge($lines,previewManualLines($shopIds,$lines,$manual,function(int $shop,int $product)use($db,$sid){
+                return one($db,'SELECT p.name,p.unit,sp.pack,sp.order_unit,sp.order_name,st.qty stock FROM pv_supplier_products sp JOIN pv_products p ON p.id=sp.product_id LEFT JOIN pv_stock st ON st.supplier_id=sp.supplier_id AND st.product_id=p.id AND st.shop_id=? WHERE sp.supplier_id=? AND sp.product_id=? AND p.archived=0 AND sp.enabled=1',[$shop,$sid,$product]);
+            }));
         }
         $positive=(bool)array_filter($lines,fn($l)=>$l['qty']>0);
         $status=$hasReview?'review':(!$positive?'empty':($mode==='auto'?'ready':'draft'));
@@ -72,6 +75,31 @@ function previewQuantities(array $lines,array $quantities): array {
         $l['suggested']=$l['qty'];$l['qty']=$amount;
     }
     unset($l);return $lines;
+}
+// Build only permitted, unique, positive manual lines before the order transaction.
+function previewManualLines(array $shopIds,array $lines,array $manual,callable $lookup): array {
+    $seen=[];$result=[];
+    foreach($lines as $l)$seen[(int)$l['shop_id'].':'.(int)$l['product_id']]=true;
+    foreach($manual as $shop=>$products){
+        if(!is_int($shop)||!in_array($shop,$shopIds,true)||!is_array($products))throw new RuntimeException('Магазин не включен в заявку.');
+        foreach($products as $product=>$value){
+            if(!is_int($product)||$product<1)throw new RuntimeException('Некорректный товар.');
+            $amount=safeNumber($value,0,10000000);
+            if($amount===0.0)continue;
+            $key=$shop.':'.$product;
+            if(isset($seen[$key]))throw new RuntimeException('Товар уже присутствует в заявке.');
+            $p=$lookup($shop,$product);
+            if(!$p)throw new RuntimeException('Товар недоступен у этого поставщика.');
+            $pack=(float)$p['pack'];
+            if($pack<=0||abs($amount/$pack-round($amount/$pack))>0.00001)throw new RuntimeException('Количество не кратно упаковке: '.$p['name']);
+            $stock=(float)($p['stock']??0);
+            $result[]=['shop_id'=>$shop,'product_id'=>$product,'name'=>$p['order_name']?:$p['name'],'unit'=>$p['unit'],
+                'pack'=>$pack,'order_unit'=>$p['order_unit'],'stock'=>$stock,'used'=>$stock,'forecast'=>0.0,'suggested'=>0.0,
+                'qty'=>$amount,'suspicious'=>false,'review'=>false,'reason'=>'Добавлено менеджером вручную.'.($p['stock']===null?' Данные об остатке отсутствуют.':'')];
+            $seen[$key]=true;
+        }
+    }
+    return $result;
 }
 function deleteManualOrder(PDO $db,int $id): void {
     lock($db,'order:'.$id,function()use($db,$id){
