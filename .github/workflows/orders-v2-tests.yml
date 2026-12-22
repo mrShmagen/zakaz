@@ -1,8 +1,11 @@
-name: Orders v2 tests
+name: Orders v2 tests and public deployment
 on:
   push:
     branches: [orders-v2]
   workflow_dispatch:
+concurrency:
+  group: orders-v2-public-${{ github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -20,3 +23,40 @@ jobs:
         run: php v2/tests/run.php
       - name: Legacy buffer migration dry run
         run: php v2/bin/migrate-buffers.php u1677858_kod_old.sql
+  deploy_public:
+    name: Deploy public files only (FTP)
+    needs: checks
+    if: github.ref == 'refs/heads/orders-v2'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Upload public application files
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          DEPLOY_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$FTP_SERVER" || -z "$FTP_USERNAME" || -z "$FTP_PASSWORD" ]]; then
+            echo "Configure FTP_SERVER, FTP_USERNAME, FTP_PASSWORD repository secrets."
+            exit 1
+          fi
+          # A literal IP only, no path or scheme. Support IPv4 and IPv6.
+          HOST=$(python3 -c 'import ipaddress,os; a=ipaddress.ip_address(os.environ["FTP_SERVER"]); print("["+str(a)+"]" if a.version==6 else str(a))')
+          # The FTP home is already www/adm.pivland.ru/zakaz. No parent paths.
+          # Explicit allowlist; never upload private code, .htaccess, configs, SQL, dumps or credentials.
+          files=(style.css import-ui.js import.php index.php)
+          for f in "${files[@]}"; do test -f "v2/public/$f"; done
+          # Stage each file under a hidden, inert name; only replace the live file after a complete STOR.
+          for f in "${files[@]}"; do
+            tmp=".deploy-${DEPLOY_SHA:0:12}-$f.tmp"
+            curl --disable --silent --show-error --fail --connect-timeout 20 --max-time 120 \
+              --user "$FTP_USERNAME:$FTP_PASSWORD" --ftp-pasv \
+              --upload-file "v2/public/$f" "ftp://$HOST:21/$tmp" \
+              --quote "-RNFR $tmp" --quote "-RNTO $f"
+            echo "Published $f"
+          done
