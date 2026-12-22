@@ -10,11 +10,11 @@ function routes(PDO $db,int $supplierId): array {
       COALESCE(r.mode,"manual") mode,COALESCE(r.enabled,1) enabled
       FROM pv_shops sh LEFT JOIN pv_routes r ON r.shop_id=sh.id AND r.supplier_id=? WHERE sh.enabled=1 ORDER BY sh.id',[$supplierId]);
 }
-function createOrder(PDO $db,int $sid,array $shopIds,string $day,string $mode,?int $replaceId=null): int {
+function createOrder(PDO $db,int $sid,array $shopIds,string $day,string $mode,?int $replaceId=null,bool $previewOnly=false,?string $previewHash=null,?array $quantities=null): int|array {
     isoDate($day);if($day!==date('Y-m-d'))throw new InvalidArgumentException('Заказ формируется на текущую дату.');
     if(!in_array($mode,['manual','review','auto'],true)||!$shopIds)throw new InvalidArgumentException('Выберите магазин.');
     $shopIds=array_values(array_unique(array_map('intval',$shopIds)));sort($shopIds);
-    return lock($db,'supplier:'.$sid,function()use($db,$sid,$shopIds,$day,$mode,$replaceId){
+    return lock($db,'supplier:'.$sid,function()use($db,$sid,$shopIds,$day,$mode,$replaceId,$previewOnly,$previewHash,$quantities){
         $sup=one($db,'SELECT * FROM pv_suppliers WHERE id=? AND enabled=1',[$sid]);
         if(!$sup)throw new RuntimeException('Поставщик отключен.');
         if($sup['order_type']==='shop'&&count($shopIds)!==1)throw new InvalidArgumentException('Для этого поставщика заявка оформляется на один магазин.');
@@ -32,6 +32,17 @@ function createOrder(PDO $db,int $sid,array $shopIds,string $day,string $mode,?i
             foreach($calc['lines'] as $l){if($l['review'])$hasReview=true;$lines[]=$l;}
         }
         $import=one($db,'SELECT id FROM pv_imports WHERE supplier_id=? ORDER BY as_of DESC,id DESC LIMIT 1',[$sid]);
+        // Stable ordering and snapshot fingerprint: save only exactly the calculation the operator saw.
+        usort($lines,fn($a,$b)=>[$a['shop_id'],$a['product_id']]<=>[$b['shop_id'],$b['product_id']]);
+        $fingerprint=hash('sha256',serialize([$sid,$shopIds,$day,$import['id']??null,$notes,$lines,$hasReview]));
+        if($previewOnly){
+            if($mode!=='manual'||$replaceId!==null)throw new RuntimeException('Недопустимый режим предварительного расчета.');
+            return ['supplier_id'=>$sid,'supplier_name'=>$sup['name'],'shop_ids'=>$shopIds,'day'=>$day,'lines'=>$lines,'notes'=>$notes,'hash'=>$fingerprint,'review'=>$hasReview];
+        }
+        if($previewHash!==null){
+            if($mode!=='manual'||!hash_equals($fingerprint,$previewHash))throw new RuntimeException('Данные или настройки изменились. Рассчитайте заявку заново.');
+            $lines=previewQuantities($lines,$quantities??[]);
+        }
         $positive=(bool)array_filter($lines,fn($l)=>$l['qty']>0);
         $status=$hasReview?'review':(!$positive?'empty':($mode==='auto'?'ready':'draft'));
         return tx($db,function()use($db,$sid,$shopIds,$day,$mode,$status,$lines,$notes,$replaceId,$import){
@@ -46,9 +57,32 @@ function createOrder(PDO $db,int $sid,array $shopIds,string $day,string $mode,?i
             $id=(int)$db->lastInsertId();
             foreach($shopIds as $shop)q($db,'INSERT INTO pv_order_shops(order_id,supplier_id,shop_id,order_date) VALUES (?,?,?,?)',[$id,$sid,$shop,$day]);
             $stmt=$db->prepare('INSERT INTO pv_order_lines(order_id,shop_id,product_id,product_name,unit,pack,order_unit,book_stock,used_stock,forecast,suggested,qty,suspicious,needs_review,explanation) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
-            foreach($lines as $l)$stmt->execute([$id,$l['shop_id'],$l['product_id'],$l['name'],$l['unit'],$l['pack'],$l['order_unit'],$l['stock'],$l['used'],$l['forecast'],$l['qty'],$l['qty'],$l['suspicious'],$l['review'],$l['reason']]);
+            foreach($lines as $l)$stmt->execute([$id,$l['shop_id'],$l['product_id'],$l['name'],$l['unit'],$l['pack'],$l['order_unit'],$l['stock'],$l['used'],$l['forecast'],$l['suggested']??$l['qty'],$l['qty'],$l['suspicious'],$l['review'],$l['reason']]);
             logEvent($db,'order',"Создана заявка №$id ($mode, $status).");
             return $id;
+        });
+    });
+}
+function previewQuantities(array $lines,array $quantities): array {
+    if(count($lines)!==count($quantities))throw new RuntimeException('Не все количества получены.');
+    foreach($lines as $i=>&$l){
+        if(!array_key_exists($i,$quantities))throw new RuntimeException('Отсутствует количество позиции.');
+        $amount=safeNumber($quantities[$i],0,10000000);$pack=(float)$l['pack'];
+        if($amount>0&&($pack<=0||abs($amount/$pack-round($amount/$pack))>0.00001))throw new RuntimeException('Количество не кратно упаковке: '.$l['name']);
+        $l['suggested']=$l['qty'];$l['qty']=$amount;
+    }
+    unset($l);return $lines;
+}
+function deleteManualOrder(PDO $db,int $id): void {
+    lock($db,'order:'.$id,function()use($db,$id){
+        tx($db,function()use($db,$id){
+            $o=one($db,'SELECT mode,status,mail_message_id,sent_at FROM pv_orders WHERE id=? FOR UPDATE',[$id]);
+            if(!$o||$o['mode']!=='manual'||!in_array($o['status'],['draft','review','ready','empty'],true)||$o['mail_message_id']!==null||$o['sent_at']!==null)
+                throw new RuntimeException('Удалить можно только ручную заявку без попыток отправки.');
+            q($db,'DELETE FROM pv_order_lines WHERE order_id=?',[$id]);
+            q($db,'DELETE FROM pv_order_shops WHERE order_id=?',[$id]);
+            q($db,'DELETE FROM pv_orders WHERE id=?',[$id]);
+            logEvent($db,'order_delete',"Удалена ручная заявка №$id.");
         });
     });
 }

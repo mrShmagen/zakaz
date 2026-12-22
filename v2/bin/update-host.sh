@@ -9,7 +9,7 @@ test -f "$priv/app/bootstrap.php" && test -f "$priv/config.php" && test -f "$pub
 stage=$(mktemp -d "$HOME/private/zakaz-update.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 base="https://raw.githubusercontent.com/mrShmagen/zakaz/$ref/v2"
-files=(app/import.php app/auto-import.php app/admin.php bin/import-inbox.php tests/run.php public/index.php public/import.php public/import-ui.js)
+files=(app/orders.php app/import.php app/auto-import.php app/admin.php bin/import-inbox.php tests/run.php public/index.php public/import.php public/import-ui.js)
 for f in "${files[@]}"; do
   mkdir -p "$stage/$(dirname "$f")"
   curl -fsSL --retry 2 "$base/$f" -o "$stage/$f"

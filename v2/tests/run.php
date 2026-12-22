@@ -44,3 +44,11 @@ foreach([['o_brovar.xlsx','2026-09-01','2026-12-22'],['o_mysaev.xlsx','2026-08-0
     $p=reportPeriod(str_replace('.xlsx','__'.$from.'__'.$to.'__235959.xlsx',$file),$parsed);
     expect($p['as_of']===$to.' 23:59:59'&&$p['explicit'],'Exact filename period '.$file);
 }
+
+require_once __DIR__.'/../app/orders.php';
+$previewLines=[['qty'=>12.0,'pack'=>6.0,'name'=>'Test']];
+$edited=previewQuantities($previewLines,[0=>'18']);
+expect($edited[0]['qty']===18.0&&$edited[0]['suggested']===12.0,'Preview edits preserve calculated suggestion');
+expect(previewQuantities([],[])===[],'Explicit empty preview save');
+try{previewQuantities($previewLines,[0=>'7']);throw new LogicException('Expected pack rejection');}catch(RuntimeException $e){echo "OK: invalid preview pack rejected\n";}
+try{previewQuantities($previewLines,[1=>'12']);throw new LogicException('Expected missing line rejection');}catch(RuntimeException $e){echo "OK: unknown preview line rejected\n";}

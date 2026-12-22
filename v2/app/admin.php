@@ -37,8 +37,24 @@ function handlePost(PDO $db): string {
             $_SESSION['import_results']=importUploadedFiles($db);
             flash('Обработка файлов завершена.');return '?page=imports';
         case 'generate':
-            $id=createOrder($db,postInt('supplier'),(array)($_POST['shops']??[]),date('Y-m-d'),'manual');
-            flash('Заявка рассчитана.');return '?page=order&id='.$id;
+            $p=createOrder($db,postInt('supplier'),(array)($_POST['shops']??[]),date('Y-m-d'),'manual',null,true);
+            $p['token']=bin2hex(random_bytes(16));$p['expires']=time()+1800;
+            $_SESSION['order_preview']=$p;
+            return '?page=preview&key='.$p['token'];
+        case 'preview_save':
+            $p=$_SESSION['order_preview']??null;
+            if(!$p||$p['expires']<time()||!hash_equals($p['token'],(string)($_POST['key']??'')))throw new RuntimeException('Расчет устарел. Рассчитайте заявку заново.');
+            $id=createOrder($db,$p['supplier_id'],$p['shop_ids'],$p['day'],'manual',null,false,$p['hash'],(array)($_POST['qty']??[]));
+            unset($_SESSION['order_preview']);
+            flash('Заявка сохранена.');return '?page=order&id='.$id;
+        case 'preview_cancel':
+            $p=$_SESSION['order_preview']??null;
+            if($p&&hash_equals($p['token'],(string)($_POST['key']??'')))unset($_SESSION['order_preview']);
+            return '?page=orders';
+        case 'order_delete':
+            $id=postInt('id');
+            if(($_POST['confirm']??'')!=='1')throw new RuntimeException('Подтвердите удаление.');
+            deleteManualOrder($db,$id);flash('Заявка №'.$id.' удалена.');return '?page=orders';
         case 'order_save':
             $id=postInt('id');saveOrder($db,$id,(array)($_POST['qty']??[]),isset($_POST['approve']));
             flash('Заявка сохранена.');return '?page=order&id='.$id;
