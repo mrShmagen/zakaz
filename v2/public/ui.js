@@ -198,6 +198,9 @@ function initPreviewCoverage(root = document) {
     });
     field.addEventListener('input', () => schedule(false));
     field.addEventListener('change', () => schedule(true));
+    field.addEventListener('keydown', event => {
+        if(event.key==='Enter'){event.preventDefault();schedule(true);}
+    });
     form.addEventListener('submit', async event => {
         event.preventDefault();
         clearTimeout(timer);
