@@ -108,3 +108,18 @@ $onlyParsed=parseReport($onlyMissing,'2026-01-01','2026-01-31');
 expect($onlyParsed['pairs']['00-000001|00ПБ']['daily']['2026-01-01']['sold']===2.0&&$onlyParsed['last_movement']===null,'Explicit period supports report with only missing registrars');
 $deferred=parseReport($onlyMissing);
 expect($deferred['undated_sales']['00-000001|00ПБ']===2.0&&$deferred['first_day']===null,'Undated-only auto import defers to explicit report period');
+
+$coveragePlan=['until'=>'2026-12-30','arrival'=>'2026-12-24','days'=>7];
+$coverageRoute=['category_1_days'=>14,'category_2_days'=>5];
+$categorySupplier=['buffer_kind'=>'category'];$minSupplier=['buffer_kind'=>'min'];
+expect(orderCoverageEnd('2026-12-23',$coveragePlan,$coverageRoute,$categorySupplier,1.0)==='2027-01-06','Default category reserve extends schedule');
+expect(orderCoverageEnd('2026-12-23',$coveragePlan,$coverageRoute,$categorySupplier,2.0)==='2026-12-30','Default category never shortens schedule');
+expect(orderCoverageEnd('2026-12-23',$coveragePlan,$coverageRoute,$minSupplier,1.0)==='2026-12-30','Default min-buffer supplier follows schedule');
+expect(orderCoverageEnd('2026-12-23',$coveragePlan,$coverageRoute,$categorySupplier,1.0,3)==='2026-12-26','Preview override can shorten category and schedule horizon');
+expect(orderCoverageEnd('2026-12-23',$coveragePlan,$coverageRoute,$minSupplier,1.0,30)==='2027-01-22','Preview override extends horizon');
+expect(orderCoverageEnd('2026-12-23',$coveragePlan,$coverageRoute,$categorySupplier,1.0)==='2027-01-06','Override does not mutate route defaults');
+foreach([0,367] as $invalid){
+    $rejected=false;
+    try{orderCoverageEnd('2026-12-23',$coveragePlan,$coverageRoute,$minSupplier,1.0,$invalid);}catch(InvalidArgumentException $e){$rejected=true;}
+    expect($rejected,'Invalid preview horizon rejected');
+}

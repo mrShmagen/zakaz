@@ -15,7 +15,8 @@ for (const form of document.querySelectorAll('form[data-auto-filter]')) {
 
 
 // Editable order lines: keep excluded quantities at zero in the submitted form.
-for (const form of document.querySelectorAll('form[data-order-editor]')) {
+function initOrderEditors(root = document) {
+for (const form of root.querySelectorAll('form[data-order-editor]')) {
     const body = form.querySelector('[data-order-rows]');
     if (!body) continue;
     const ranks = new Map();
@@ -151,3 +152,97 @@ for (const form of document.querySelectorAll('form[data-order-editor]')) {
         input.focus(); input.select();
     });
 }
+
+}
+initOrderEditors();
+
+function initPreviewCoverage(root = document) {
+    const form = root.querySelector('[data-preview-coverage]');
+    if (!form) return;
+    const field = form.querySelector('[name="coverage_days"]');
+    const feedback = form.querySelector('[data-coverage-feedback]');
+    const editor = root.querySelector('[data-order-editor]');
+    const committed = field.value;
+    let timer = null, busy = false;
+    form.querySelector('[data-coverage-fallback]')?.remove();
+    const saveButtons = Array.from(editor?.querySelectorAll('button[type="submit"],button:not([type])') || []);
+    function pending(value) {
+        for (const button of saveButtons) button.disabled = value;
+    }
+    function edited() {
+        return Array.from(editor?.querySelectorAll('[data-order-qty]') || []).some(input =>
+            input.name.startsWith('manual[') || input.value !== input.defaultValue ||
+            input.closest('[data-order-row]')?.classList.contains('order-excluded'));
+    }
+    function schedule(allowEmpty) {
+        clearTimeout(timer);
+        if (busy) return;
+        if (field.value === committed && field.validity.valid) {
+            pending(false); feedback.textContent = ''; return;
+        }
+        pending(true);
+        if (!field.validity.valid) {
+            feedback.textContent = 'Укажите целое число от 1 до 366.'; return;
+        }
+        if (field.value === '' && !allowEmpty) {
+            feedback.textContent = 'Укажите дни запаса или вернитесь к графику.'; return;
+        }
+        feedback.textContent = 'Пересчёт…';
+        timer = setTimeout(() => form.requestSubmit(), 500);
+    }
+    editor?.addEventListener('submit', event => {
+        if (busy || field.value !== committed) {
+            event.preventDefault();
+            feedback.textContent = 'Дождитесь обновления расчёта.';
+        }
+    });
+    field.addEventListener('input', () => schedule(false));
+    field.addEventListener('change', () => schedule(true));
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        clearTimeout(timer);
+        if (busy) return;
+        const reset = event.submitter?.name === 'reset_coverage';
+        if (!reset && !field.validity.valid) { field.reportValidity(); return; }
+        if (edited() && !window.confirm('При пересчёте ручные изменения количества, исключения и добавленные позиции будут сброшены. Продолжить?')) {
+            field.value = committed; pending(false); feedback.textContent = ''; return;
+        }
+        const payload = new FormData(form);
+        if (reset) payload.set('reset_coverage', '1');
+        const main = form.closest('main');
+        const controls = Array.from(main.querySelectorAll('button,input,select,textarea')).filter(control => !control.disabled);
+        busy = true; pending(true);
+        controls.forEach(control => { control.disabled = true; });
+        main.setAttribute('aria-busy', 'true');
+        feedback.textContent = 'Пересчитываем заявку…';
+        try {
+            const response = await fetch(form.action, {method: 'POST', body: payload, credentials: 'same-origin'});
+            const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+            const nextMain = doc.querySelector('main');
+            if (!response.redirected || !response.ok) {
+                const error = doc.querySelector('.flash.error');
+                throw new Error(error?.textContent || 'Не удалось пересчитать заявку. Откройте расчёт заново.');
+            }
+            if (!nextMain || !nextMain.querySelector('[data-preview-coverage]')) {
+                window.location.assign(response.url); return;
+            }
+            const replacement = document.importNode(nextMain, true);
+            history.replaceState(null, '', response.url);
+            main.replaceWith(replacement);
+            initOrderEditors(replacement);
+            initPreviewCoverage(replacement);
+            const nextField = replacement.querySelector('[name="coverage_days"]');
+            nextField.focus({preventScroll: true});
+            replacement.querySelector('[data-coverage-feedback]').textContent = 'Заявка обновлена.';
+        } catch (error) {
+            feedback.textContent = error.message || 'Ошибка соединения. Откройте расчёт заново.';
+            field.value = committed;
+        } finally {
+            busy = false;
+            controls.forEach(control => { control.disabled = false; });
+            pending(false);
+            main.removeAttribute('aria-busy');
+        }
+    });
+}
+initPreviewCoverage();

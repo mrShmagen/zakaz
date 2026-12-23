@@ -35,6 +35,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
             exit;
         }
         if(($_POST['action']??'')==='preview_save'&&!empty($_POST['manual'])&&(!function_exists('previewManualSupported')||!previewManualSupported()))throw new RuntimeException('Обновите серверную часть для добавления товаров.');
+        if(($_POST['action']??'')==='preview_days'&&(!function_exists('previewCoverageSupported')||!previewCoverageSupported()))throw new RuntimeException('Обновите серверную часть для изменения дней запаса.');
         redirect(handlePost($db));
     }catch(Throwable $ex){error_log('Orders admin: '.$ex->getMessage());$error=$ex instanceof PDOException?'Ошибка базы данных. Проверьте журнал хостинга.':$ex->getMessage();}
 }
@@ -84,7 +85,7 @@ if($page==='order'&&isset($_GET['export'])){
     fclose($f);exit;
 }
 $title=$page==='preview'?'Предварительная заявка':($page==='order'?'Заявка №'.(int)($_GET['id']??0):($nav[$page][1]??'Обзор'));
-?><!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title><?=e($title)?> | Пивляндия Закупки</title><link rel="stylesheet" href="style.css?v=2"><script src="ui.js?v=2" defer></script></head>
+?><!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title><?=e($title)?> | Пивляндия Закупки</title><link rel="stylesheet" href="style.css?v=3"><script src="ui.js?v=3" defer></script></head>
 <body><div class="shell"><aside><div class="brand"><div class="mark">П</div><div><strong>Пивляндия</strong><small>Управление закупками</small></div></div>
 <nav class="nav"><?php foreach($nav as $k=>[$symbol,$text]):?><a href="?page=<?=e($k)?>" class="<?=($page===$k||(in_array($page,['order','preview'],true)&&$k==='orders'))?'active':''?>"><i><?=e($symbol)?></i><?=e($text)?></a><?php endforeach?></nav>
 <div class="sidefoot"><span>Версия 2.0 · рабочая среда</span><form method="post"><?=token()?><input type="hidden" name="action" value="logout"><button>Выйти</button></form></div></aside>
@@ -117,6 +118,19 @@ if(!$p||$p['expires']<time()||!hash_equals($p['token'],(string)($_GET['key']??''
 <?php else:$shopNames=array_column($shops,'name','id');$manualSupported=function_exists('previewManualSupported')&&previewManualSupported();
 $manualProducts=$manualSupported?all($db,'SELECT p.id,p.name,p.code,p.unit,sp.pack,sp.order_name FROM pv_supplier_products sp JOIN pv_products p ON p.id=sp.product_id WHERE sp.supplier_id=? AND sp.enabled=1 AND p.archived=0 AND sp.pack>0 ORDER BY p.name',[$p['supplier_id']]):[];?>
 <div class="card"><div class="row spread"><div><h2><?=e($p['supplier_name'])?></h2><p class="sub"><?=nl2br(e(implode("\n",$p['notes'])))?></p></div><span class="chip amber">Не сохранена</span></div>
+<?php if(function_exists('previewCoverageSupported')&&previewCoverageSupported()&&isset($p['coverage_range'])):
+[$coverageMin,$coverageMax]=$p['coverage_range'];$coverageOverride=$p['coverage_days']??null;
+$coverageValue=$coverageOverride??($coverageMin===$coverageMax&&$coverageMin<=366?$coverageMin:'');
+$coverageLabel=$coverageMin===$coverageMax?(string)$coverageMin:$coverageMin.'–'.$coverageMax;
+?>
+<form method="post" class="preview-coverage spaced" data-preview-coverage>
+<?=token()?><input type="hidden" name="action" value="preview_days"><input type="hidden" name="key" value="<?=e($p['token'])?>">
+<div class="field"><label for="coverage-days">Дней запаса</label><input id="coverage-days" type="number" name="coverage_days" min="1" max="366" step="1" value="<?=e($coverageValue)?>" placeholder="<?=e($coverageLabel)?>" inputmode="numeric"></div>
+<div class="coverage-info"><strong><?=e($coverageLabel)?> дн. <?= $coverageOverride!==null?'в этой заявке':'по графику и категориям'?></strong><small>Период с <?=e($p['day'])?>, включая сегодня. Изменение действует только на эту заявку.</small></div>
+<button type="submit" class="primary" data-coverage-fallback>Пересчитать</button><button type="submit" name="reset_coverage" value="1" formnovalidate>По графику</button>
+<div class="coverage-feedback" data-coverage-feedback role="status" aria-live="polite"></div>
+</form>
+<?php endif?>
 <?php if($p['review']):?><div class="warning">Есть позиции, требующие проверки.</div><?php endif?>
 <p class="hint">Это предварительный расчет. Он не занимает заказ на сегодня и не появится в истории, пока вы не сохраните его.</p>
 <div class="actions"><form method="post"><?=token()?><input type="hidden" name="action" value="preview_cancel"><input type="hidden" name="key" value="<?=e($p['token'])?>"><button>Отменить расчет</button></form><a class="btn" href="?page=orders&supplier=<?=e($p['supplier_id'])?>#new">Рассчитать заново</a></div></div>

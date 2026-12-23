@@ -31,6 +31,7 @@ function upload(string $key): array{
     return $f;
 }
 function previewManualSupported(): bool {return function_exists('previewManualLines');}
+function previewCoverageSupported(): bool {return function_exists('orderCoverageSupported')&&orderCoverageSupported();}
 function handlePost(PDO $db): string {
     csrf();$action=(string)($_POST['action']??'');
     switch($action){
@@ -42,13 +43,22 @@ function handlePost(PDO $db): string {
             $p['token']=bin2hex(random_bytes(16));$p['expires']=time()+1800;
             $_SESSION['order_preview']=$p;
             return '?page=preview&key='.$p['token'];
+        case 'preview_days':
+            $p=$_SESSION['order_preview']??null;
+            if(!previewCoverageSupported())throw new RuntimeException('Обновите серверную часть.');
+            if(!$p||$p['expires']<time()||!hash_equals($p['token'],(string)($_POST['key']??'')))throw new RuntimeException('Расчет устарел. Рассчитайте заявку заново.');
+            $days=isset($_POST['reset_coverage'])||($_POST['coverage_days']??'')===''?null:postInt('coverage_days',1,366);
+            $next=createOrder($db,$p['supplier_id'],$p['shop_ids'],$p['day'],'manual',null,true,null,null,[],$days);
+            $next['token']=bin2hex(random_bytes(16));$next['expires']=time()+1800;
+            $_SESSION['order_preview']=$next;
+            return '?page=preview&key='.$next['token'];
         case 'preview_save':
             $p=$_SESSION['order_preview']??null;
             if(!$p||$p['expires']<time()||!hash_equals($p['token'],(string)($_POST['key']??'')))throw new RuntimeException('Расчет устарел. Рассчитайте заявку заново.');
             $manual=(array)($_POST['manual']??[]);
             if($manual&&!previewManualSupported())throw new RuntimeException('Обновите серверную часть.');
             if(isset($_POST['manual_count'])&&postInt('manual_count',0)!==array_sum(array_map(fn($v)=>is_array($v)?count($v):0,$manual)))throw new RuntimeException('Не все добавленные позиции получены.');
-            $id=createOrder($db,$p['supplier_id'],$p['shop_ids'],$p['day'],'manual',null,false,$p['hash'],(array)($_POST['qty']??[]),$manual);
+            $id=createOrder($db,$p['supplier_id'],$p['shop_ids'],$p['day'],'manual',null,false,$p['hash'],(array)($_POST['qty']??[]),$manual,$p['coverage_days']??null);
             unset($_SESSION['order_preview']);
             flash('Заявка сохранена.');return '?page=order&id='.$id;
         case 'preview_cancel':

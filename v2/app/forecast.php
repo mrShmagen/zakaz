@@ -130,7 +130,16 @@ function contiguousStart(array $ranges,string $end,string $minimum): string {
     }
     return max($start,$minimum);
 }
-function calculateShop(PDO $db,array $supplier,array $route,string $today): array {
+function orderCoverageEnd(string $today,array $plan,array $route,array $supplier,float $legacyBuffer,?int $coverageDays=null): string {
+    if($coverageDays!==null){
+        if($coverageDays<1||$coverageDays>366)throw new InvalidArgumentException('Дней запаса: от 1 до 366.');
+        return dateShift($today,$coverageDays);
+    }
+    $end=$plan['until'];
+    if($supplier['buffer_kind']==='category'&&$legacyBuffer>0)$end=max($end,dateShift($today,categoryDays($route,$legacyBuffer)));
+    return $end;
+}
+function calculateShop(PDO $db,array $supplier,array $route,string $today,?int $coverageDays=null): array {
     $sid=(int)$supplier['id'];$shop=(int)$route['shop_id'];
     $imp=one($db,'SELECT * FROM pv_imports WHERE supplier_id=? ORDER BY as_of DESC,id DESC LIMIT 1',[$sid]);
     if(!$imp)throw new RuntimeException('Нет выгрузки для '.$supplier['name'].'.');
@@ -158,18 +167,17 @@ function calculateShop(PDO $db,array $supplier,array $route,string $today): arra
     $safety=(float)($supplier['safety_days']??setting($db,'safety_days','0.5'));
     $storeActive=false;for($i=0;$i<3;$i++)if(isset($activity[dateShift($cutoff,-$i)]))$storeActive=true;
     $ambiguous=array_flip(array_column(all($db,'SELECT sp.product_id FROM pv_supplier_products sp JOIN pv_suppliers s ON s.id=sp.supplier_id WHERE sp.enabled=1 AND s.enabled=1 GROUP BY sp.product_id HAVING COUNT(*)>1'),'product_id'));
-    $lines=[];$warnings=[];
+    $lines=[];$warnings=[];$coverageRange=[];
+    if($coverageDays!==null&&dateShift($today,$coverageDays)<=$plan['arrival'])$warnings[]='Заданный период запаса заканчивается до ближайшей поставки или в день поставки.';
     if(!$policies)$warnings[]='Нет разрешенного ассортимента: проверьте настройки буферов и выгрузку.';
     foreach($policies as $p){
         $pid=(int)$p['id'];$warn=[];$stock=$p['stock']!==null?(float)$p['stock']:0.0;$pack=(float)$p['pack'];
         $start=contiguousStart($covers[$pid]??[],$cutoff,$oldest);
         $series=[];
         for($day=$start;$day<=$cutoff;$day=dateShift($day,1))$series[$day]=$history[$pid][$day]??['sold'=>0.0,'received'=>0.0];
-        $end=$plan['until'];
+        $end=orderCoverageEnd($today,$plan,$route,$supplier,(float)$p['legacy_buffer'],$coverageDays);
+        $coverageRange[]=daysBetween($today,$end);
         $buffer=$p['min_qty']!==null?(float)$p['min_qty']:($supplier['buffer_kind']==='min'?(float)$p['legacy_buffer']:0.0);
-        if($supplier['buffer_kind']==='category'&&$p['legacy_buffer']>0){
-            $end=max($end,dateShift($today,categoryDays($route,(float)$p['legacy_buffer'])));
-        }
         $future=[];for($day=$today;$day<$end;$day=dateShift($day,1))$future[]=$day;
         $f=forecastProduct($series,$stock,$future,['category'=>$p['category'],'threshold'=>$threshold,'store_active'=>$storeActive,
             'events'=>$events,'weather'=>$weather,'weather_enabled'=>$weatherEnabled]);
@@ -198,5 +206,6 @@ function calculateShop(PDO $db,array $supplier,array $route,string $today): arra
             'order_unit'=>$p['order_unit'],'stock'=>$stock,'used'=>$used,'forecast'=>$f['forecast'],'qty'=>$r['qty'],
             'suspicious'=>(int)$f['suspicious'],'review'=>(int)(bool)$warn,'reason'=>implode("\n",$reason)];
     }
-    return ['lines'=>$lines,'warnings'=>$warnings,'plan'=>$plan];
+    $coverageRange=$coverageRange?:[$coverageDays??$plan['days']];
+    return ['lines'=>$lines,'warnings'=>$warnings,'plan'=>$plan,'coverage_range'=>[min($coverageRange),max($coverageRange)]];
 }

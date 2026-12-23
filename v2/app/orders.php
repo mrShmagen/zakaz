@@ -10,34 +10,39 @@ function routes(PDO $db,int $supplierId): array {
       COALESCE(r.mode,"manual") mode,COALESCE(r.enabled,1) enabled
       FROM pv_shops sh LEFT JOIN pv_routes r ON r.shop_id=sh.id AND r.supplier_id=? WHERE sh.enabled=1 ORDER BY sh.id',[$supplierId]);
 }
-function createOrder(PDO $db,int $sid,array $shopIds,string $day,string $mode,?int $replaceId=null,bool $previewOnly=false,?string $previewHash=null,?array $quantities=null,array $manual=[]): int|array {
+function orderCoverageSupported(): bool {return function_exists('orderCoverageEnd');}
+function createOrder(PDO $db,int $sid,array $shopIds,string $day,string $mode,?int $replaceId=null,bool $previewOnly=false,?string $previewHash=null,?array $quantities=null,array $manual=[],?int $coverageDays=null): int|array {
+    if($coverageDays!==null&&(!orderCoverageSupported()||$coverageDays<1||$coverageDays>366||$mode!=='manual'||$replaceId!==null||(!$previewOnly&&$previewHash===null)))throw new InvalidArgumentException('Дни запаса от 1 до 366 допустимы только для предварительной заявки.');
     isoDate($day);if($day!==date('Y-m-d'))throw new InvalidArgumentException('Заказ формируется на текущую дату.');
     if(!in_array($mode,['manual','review','auto'],true)||!$shopIds)throw new InvalidArgumentException('Выберите магазин.');
     $shopIds=array_values(array_unique(array_map('intval',$shopIds)));sort($shopIds);
-    return lock($db,'supplier:'.$sid,function()use($db,$sid,$shopIds,$day,$mode,$replaceId,$previewOnly,$previewHash,$quantities,$manual){
+    return lock($db,'supplier:'.$sid,function()use($db,$sid,$shopIds,$day,$mode,$replaceId,$previewOnly,$previewHash,$quantities,$manual,$coverageDays){
         $sup=one($db,'SELECT * FROM pv_suppliers WHERE id=? AND enabled=1',[$sid]);
         if(!$sup)throw new RuntimeException('Поставщик отключен.');
         if($sup['order_type']==='shop'&&count($shopIds)!==1)throw new InvalidArgumentException('Для этого поставщика заявка оформляется на один магазин.');
         $allRoutes=array_column(routes($db,$sid),null,'shop_id');
-        $lines=[];$notes=[];$hasReview=false;
+        $lines=[];$notes=[];$hasReview=false;$coverageRange=[];
         foreach($shopIds as $shop){
             $r=$allRoutes[$shop]??null;
             if(!$r||!(int)$r['enabled'])throw new RuntimeException('Маршрут поставщик-магазин отключен.');
             $existing=one($db,'SELECT order_id FROM pv_order_shops WHERE supplier_id=? AND shop_id=? AND order_date=?',[$sid,$shop,$day]);
             if($existing&&(int)$existing['order_id']!==$replaceId)throw new RuntimeException('Заявка на этот магазин сегодня уже существует: №'.$existing['order_id']);
             if($mode!=='manual'&&$r['mode']!==$mode)throw new RuntimeException('Настройка автоматизации изменилась.');
-            $calc=calculateShop($db,$sup,$r,$day);
-            $notes[]=$r['shop_name'].': до '.$calc['plan']['next_arrival'];
+            $calc=calculateShop($db,$sup,$r,$day,$coverageDays);
+            $coverageRange=array_merge($coverageRange,$calc['coverage_range']??[$calc['plan']['days']]);
+            $notes[]=$r['shop_name'].': '.($coverageDays===null?'до '.$calc['plan']['next_arrival']:'запас '.$coverageDays.' дн., до '.dateShift($day,$coverageDays).' (не включая)');
             foreach($calc['warnings'] as $w){$hasReview=true;$notes[]=$r['shop_name'].': '.$w;}
             foreach($calc['lines'] as $l){if($l['review'])$hasReview=true;$lines[]=$l;}
         }
         $import=one($db,'SELECT id FROM pv_imports WHERE supplier_id=? ORDER BY as_of DESC,id DESC LIMIT 1',[$sid]);
         // Stable ordering and snapshot fingerprint: save only exactly the calculation the operator saw.
         usort($lines,fn($a,$b)=>[$a['shop_id'],$a['product_id']]<=>[$b['shop_id'],$b['product_id']]);
-        $fingerprint=hash('sha256',serialize([$sid,$shopIds,$day,$import['id']??null,$notes,$lines,$hasReview]));
+        $snapshot=[$sid,$shopIds,$day,$import['id']??null,$notes,$lines,$hasReview];
+        if($coverageDays!==null)$snapshot[]=$coverageDays;
+        $fingerprint=hash('sha256',serialize($snapshot));
         if($previewOnly){
             if($mode!=='manual'||$replaceId!==null)throw new RuntimeException('Недопустимый режим предварительного расчета.');
-            return ['supplier_id'=>$sid,'supplier_name'=>$sup['name'],'shop_ids'=>$shopIds,'day'=>$day,'lines'=>$lines,'notes'=>$notes,'hash'=>$fingerprint,'review'=>$hasReview];
+            return ['supplier_id'=>$sid,'supplier_name'=>$sup['name'],'shop_ids'=>$shopIds,'day'=>$day,'lines'=>$lines,'notes'=>$notes,'hash'=>$fingerprint,'review'=>$hasReview,'coverage_days'=>$coverageDays,'coverage_range'=>[min($coverageRange),max($coverageRange)]];
         }
         if($previewHash!==null){
             if($mode!=='manual'||!hash_equals($fingerprint,$previewHash))throw new RuntimeException('Данные или настройки изменились. Рассчитайте заявку заново.');
