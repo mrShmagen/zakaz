@@ -99,7 +99,7 @@ $missingRows=[
 ];
 $missing=parseReport($missingRows);
 $bog=$missing['pairs']['00-000001|00ПБ'];$kiev=$missing['pairs']['00-000001|00П2'];$other=$missing['pairs']['00-000002|00ПБ'];
-expect($bog['daily']['2026-01-24']['sold']===5.0&&$bog['daily']['2026-01-25']['sold']===4.0,'Missing registrars use next or previous movement of the same pair');
+expect($bog['daily']['2026-01-24']['sold']===7.0&&$bog['daily']['2026-01-25']['sold']===2.0,'Missing registrars prefer previous movement of the same pair');
 expect($kiev['daily']['2026-01-26']['sold']===6.0&&$kiev['stock']===8.0,'Missing registrars before first movement stay in own shop');
 expect($other['daily']['2026-01-24']['sold']===3.0,'Pair with no dates uses report start');
 expect($missing['undated_count']===4&&$missing['movements']===7&&$missing['first_day']==='2026-01-24'&&$missing['last_movement']==='2026-01-26 23:10:54','Estimated sales do not alter freshness timestamps');

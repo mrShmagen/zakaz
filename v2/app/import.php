@@ -99,11 +99,13 @@ function parseReport(iterable $rows,?string $from=null,?string $to=null): array 
         }
         // 1C may retain inventory movements after their registrar was deleted.
         // The user treats these as sales. Keep the amount in its current product/shop,
-        // waiting for the next dated movement of that pair rather than guessing a timestamp.
+        // using the previous dated movement of that pair, or the next if none precedes it.
         if(preg_match('/^<Объект не найден>(?:\s|\(|$)/u',$a)){
             if(!$product||!$shop)throw new RuntimeException("Движение без товара или магазина, строка $rowNumber");
             $key=$product.'|'.$shop;
-            $pendingSales[$key]=($pendingSales[$key]??0.0)+numberCell($r[2]??null)-numberCell($r[3]??null);
+            $amount=numberCell($r[2]??null)-numberCell($r[3]??null);
+            if(isset($lastPairDate[$key]))addUndatedReportSale($pairs[$key],$lastPairDate[$key],$amount);
+            else $pendingSales[$key]=($pendingSales[$key]??0.0)+$amount;
             $undatedCount++;$movementCount++;continue;
         }
         if(preg_match('/\sот\s+(\d{2}\.\d{2}\.\d{4})(?:\s|$)/u',$a,$m)){
@@ -142,8 +144,8 @@ function parseReport(iterable $rows,?string $from=null,?string $to=null): array 
     if(count($header)!==4 || !str_contains($header[0],'Номенклатура') || !str_contains($header[1],'Код') || $header[2]!=='Магазин' || $header[3]!=='Регистратор')
         throw new RuntimeException('Ожидается отчет 1С: Производитель / Код, Номенклатура, Ставка НДС / Магазин / Регистратор.');
     if(!$pairs)throw new RuntimeException('Не найдено ни одного остатка по магазинам.');
-    // Trailing undated sales use the previous dated movement of their own pair.
-    // If the pair has no dated movements, use the beginning of the report (not today).
+    // Only pairs with no dated movements remain unresolved.
+    // Use the beginning of the report (not today).
     foreach($pendingSales as $key=>$amount){
         $date=$lastPairDate[$key]??$from??$first;
         if($date===null)continue; // An explicit report period may still be supplied later.
