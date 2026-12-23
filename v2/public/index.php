@@ -85,7 +85,7 @@ if($page==='order'&&isset($_GET['export'])){
     fclose($f);exit;
 }
 $title=$page==='preview'?'Предварительная заявка':($page==='order'?'Заявка №'.(int)($_GET['id']??0):($nav[$page][1]??'Обзор'));
-?><!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title><?=e($title)?> | Пивляндия Закупки</title><link rel="stylesheet" href="style.css?v=3"><script src="ui.js?v=3" defer></script></head>
+?><!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title><?=e($title)?> | Пивляндия Закупки</title><link rel="stylesheet" href="style.css?v=3"><script src="ui.js?v=4" defer></script></head>
 <body><div class="shell"><aside><div class="brand"><div class="mark">П</div><div><strong>Пивляндия</strong><small>Управление закупками</small></div></div>
 <nav class="nav"><?php foreach($nav as $k=>[$symbol,$text]):?><a href="?page=<?=e($k)?>" class="<?=($page===$k||(in_array($page,['order','preview'],true)&&$k==='orders'))?'active':''?>"><i><?=e($symbol)?></i><?=e($text)?></a><?php endforeach?></nav>
 <div class="sidefoot"><span>Версия 2.0 · рабочая среда</span><form method="post"><?=token()?><input type="hidden" name="action" value="logout"><button>Выйти</button></form></div></aside>

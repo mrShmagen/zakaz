@@ -219,12 +219,13 @@ function initPreviewCoverage(root = document) {
         main.setAttribute('aria-busy', 'true');
         feedback.textContent = 'Пересчитываем заявку…';
         try {
-            const response = await fetch(form.action, {method: 'POST', body: payload, credentials: 'same-origin'});
+            // A hidden input named action shadows HTMLFormElement.action. Post to this preview URL explicitly.
+            const response = await fetch(window.location.href, {method: 'POST', body: payload, credentials: 'same-origin'});
             const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
             const nextMain = doc.querySelector('main');
             if (!response.redirected || !response.ok) {
                 const error = doc.querySelector('.flash.error');
-                throw new Error(error?.textContent || 'Не удалось пересчитать заявку. Откройте расчёт заново.');
+                throw new Error(error?.textContent || (!response.ok ? 'Ошибка пересчёта: HTTP ' + response.status + '.' : 'Сервер не вернул новый расчёт (HTTP ' + response.status + '). Откройте расчёт заново.'));
             }
             if (!nextMain || !nextMain.querySelector('[data-preview-coverage]')) {
                 window.location.assign(response.url); return;

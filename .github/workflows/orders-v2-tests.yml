@@ -21,6 +21,8 @@ jobs:
         run: find v2 -name '*.php' -print0 | xargs -0 -n1 php -l
       - name: JavaScript syntax
         run: node --check v2/public/ui.js
+      - name: Preview UI regression
+        run: node v2/tests/preview-ui.mjs
       - name: Forecast and source Excel tests
         run: php v2/tests/run.php
       - name: Legacy buffer migration dry run
